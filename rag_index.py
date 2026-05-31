@@ -2,11 +2,12 @@
 Indexes the "DIE TRYING" Obsidian vault into ChromaDB using Ollama embeddings.
 
 Usage:
-    python rag_index.py
+    python rag_index.py           # incremental: only indexes new/changed files
     python rag_index.py --reset   # wipe the collection and re-index from scratch
 """
 
 import argparse
+import json
 import re
 import sys
 import time
@@ -23,7 +24,22 @@ EMBED_MODEL = "nomic-embed-text"
 COLLECTION  = "obsidian_vault"
 CHUNK_TOKENS   = 500
 OVERLAP_TOKENS = 50
+CACHE_FILE = Path(__file__).parent / ".rag_index_cache.json"
 # ──────────────────────────────────────────────────────────────────────────────
+
+
+def load_cache() -> dict:
+    """Load mtime+chunk_ids cache. Returns {} if absent or corrupt."""
+    if not CACHE_FILE.exists():
+        return {}
+    try:
+        return json.loads(CACHE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def save_cache(cache: dict) -> None:
+    CACHE_FILE.write_text(json.dumps(cache, indent=2), encoding="utf-8")
 
 
 def find_markdown_files(vault: Path) -> list[Path]:
@@ -90,13 +106,18 @@ def main(reset: bool = False) -> None:
     except Exception as exc:
         sys.exit(f"ChromaDB unreachable: {exc}")
 
-    # ── Collection setup ──────────────────────────────────────────────────────
+    # ── Cache + collection setup ──────────────────────────────────────────────
     if reset:
         try:
             client.delete_collection(COLLECTION)
             print(f"Deleted existing collection '{COLLECTION}'.")
         except Exception:
             pass
+        if CACHE_FILE.exists():
+            CACHE_FILE.unlink()
+            print("Cleared index cache.")
+
+    cache: dict = {} if reset else load_cache()
 
     collection = client.get_or_create_collection(
         name=COLLECTION,
@@ -109,22 +130,46 @@ def main(reset: bool = False) -> None:
 
     total_chunks = 0
     skipped_files = 0
+    changed_files = 0
+
+    current_keys: set[str] = set()
 
     for i, path in enumerate(files, 1):
         rel = path.relative_to(VAULT_PATH)
+        cache_key = str(rel)
+        current_keys.add(cache_key)
+        mtime = path.stat().st_mtime
+
         print(f"[{i:>3}/{len(files)}] {rel}", end=" … ", flush=True)
+
+        # Skip if file is unchanged since last index
+        cached = cache.get(cache_key)
+        if cached and cached.get("mtime") == mtime:
+            total_chunks += len(cached.get("chunk_ids", []))
+            print("unchanged, skipped")
+            skipped_files += 1
+            continue
 
         text = path.read_text(encoding="utf-8", errors="replace").strip()
         if not text:
             print("empty, skipped")
             skipped_files += 1
+            cache.pop(cache_key, None)
             continue
 
         chunks = chunk_text(text)
         if not chunks:
             print("no tokens, skipped")
             skipped_files += 1
+            cache.pop(cache_key, None)
             continue
+
+        # Delete stale chunks for this file before re-indexing
+        if cached and cached.get("chunk_ids"):
+            try:
+                collection.delete(ids=cached["chunk_ids"])
+            except Exception:
+                pass
 
         t0 = time.time()
         try:
@@ -134,10 +179,7 @@ def main(reset: bool = False) -> None:
             skipped_files += 1
             continue
 
-        ids = [
-            sanitize_id(f"{rel}::chunk{j}")
-            for j in range(len(chunks))
-        ]
+        ids = [sanitize_id(f"{rel}::chunk{j}") for j in range(len(chunks))]
         metadatas = [
             {"source": str(rel), "chunk": j, "file": path.name}
             for j in range(len(chunks))
@@ -150,18 +192,37 @@ def main(reset: bool = False) -> None:
             metadatas=metadatas,
         )
 
+        cache[cache_key] = {"mtime": mtime, "chunk_ids": ids}
         elapsed = time.time() - t0
         total_chunks += len(chunks)
+        changed_files += 1
         print(f"{len(chunks)} chunks  ({elapsed:.1f}s)")
+
+    # ── Purge deleted files ───────────────────────────────────────────────────
+    deleted_keys = set(cache.keys()) - current_keys
+    if deleted_keys:
+        for key in deleted_keys:
+            old_ids = cache[key].get("chunk_ids", [])
+            if old_ids:
+                try:
+                    collection.delete(ids=old_ids)
+                except Exception:
+                    pass
+            del cache[key]
+        print(f"\nPurged {len(deleted_keys)} deleted file(s) from index.")
+
+    save_cache(cache)
 
     # ── Summary ───────────────────────────────────────────────────────────────
     final_count = collection.count()
     sep = "-" * 50
     print(f"\n{sep}")
-    print(f"Indexed files   : {len(files) - skipped_files} / {len(files)}")
-    print(f"Total chunks    : {total_chunks}")
-    print(f"Docs in ChromaDB: {final_count}")
-    print(f"Collection      : '{COLLECTION}'")
+    print(f"Indexed (changed): {changed_files}")
+    print(f"Skipped (unchanged or empty): {skipped_files}")
+    print(f"Total files      : {len(files)}")
+    print(f"Total chunks     : {total_chunks}")
+    print(f"Docs in ChromaDB : {final_count}")
+    print(f"Collection       : '{COLLECTION}'")
     print(sep)
 
 
