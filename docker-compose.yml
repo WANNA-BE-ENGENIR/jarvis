@@ -1,0 +1,91 @@
+version: '3.8'
+
+services:
+
+  # ─── LLM SERVING ───────────────────────────────────────
+  ollama:
+    image: ollama/ollama:latest
+    container_name: jarvis_ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  # ─── WEB VMESNIK ────────────────────────────────────────
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: jarvis_webui
+    restart: unless-stopped
+    ports:
+      - "3000:8080"
+    environment:
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - WEBUI_SECRET_KEY=zamenjaj_z_dolgim_random_stringom
+    volumes:
+      - webui_data:/app/backend/data
+    depends_on:
+      - ollama
+
+  # ─── LOKALNI SEARCH ─────────────────────────────────────
+  searxng:
+    image: searxng/searxng:latest
+    container_name: jarvis_searxng
+    restart: unless-stopped
+    ports:
+      - "8888:8080"
+    volumes:
+      - searxng_data:/etc/searxng
+    environment:
+      - SEARXNG_SECRET_KEY=zamenjaj_z_drugim_random_stringom
+
+  # ─── VECTOR MEMORY ──────────────────────────────────────
+  chromadb:
+    image: chromadb/chroma:latest
+    container_name: jarvis_chromadb
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      - chromadb_data:/chroma/chroma
+
+  # ─── ORCHESTRATION ──────────────────────────────────────
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: jarvis_n8n
+    restart: unless-stopped
+    ports:
+      - "8080:5678"
+    environment:
+      - N8N_BASIC_AUTH_ACTIVE=true
+      - N8N_BASIC_AUTH_USER=admin
+      - N8N_BASIC_AUTH_PASSWORD=zamenjaj_geslo
+      - WEBHOOK_URL=http://localhost:8080
+    volumes:
+      - n8n_data:/home/node/.n8n
+
+  # ─── PUSH NOTIFIKACIJE ──────────────────────────────────
+  ntfy:
+    image: binwiederhier/ntfy:latest
+    container_name: jarvis_ntfy
+    restart: unless-stopped
+    ports:
+      - "8090:80"
+    volumes:
+      - ntfy_data:/var/lib/ntfy
+    command: serve
+
+volumes:
+  ollama_data:
+  webui_data:
+  searxng_data:
+  chromadb_data:
+  n8n_data:
+  ntfy_data:
