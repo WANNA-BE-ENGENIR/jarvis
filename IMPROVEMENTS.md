@@ -27,7 +27,7 @@ where 2 changed goes from ~10 minutes → ~10 seconds.
 
 ---
 
-### 2. LLM synthesis in `rag_query.py` (not yet implemented)
+### 2. LLM synthesis in `rag_query.py` ✅ IMPLEMENTED (2026-12-20)
 
 **Problem:** `rag_query.py` retrieves the top-K chunks from ChromaDB and prints them raw. The user
 must read all chunks themselves to extract an answer. This is semantic search, not RAG.
@@ -40,7 +40,7 @@ must read all chunks themselves to extract an answer. This is semantic search, n
 
 ---
 
-### 3. Parallel embedding in `rag_index.py` (not yet implemented)
+### 3. Parallel embedding in `rag_index.py` ✅ IMPLEMENTED (2026-12-20)
 
 **Problem:** `embed()` calls Ollama one chunk at a time in a serial loop. Each call blocks on
 network I/O while Ollama is idle for the next chunk.
@@ -88,3 +88,19 @@ The key is the path relative to `VAULT_PATH`. `mtime` is the raw float from `Pat
 - `--reset` behavior is unchanged.
 - The cache file is local and gitignored-friendly (add `.rag_index_cache.json` to `.gitignore`).
 - If the cache is absent or corrupt, `load_cache()` returns `{}` and the run behaves like a fresh index.
+
+---
+
+## 2026-12-20 update
+
+- **rag_query.py** now calls Ollama `/api/chat` (`qwen2.5:7b`, `--model` to override) with the
+  retrieved chunks as numbered excerpts and prints an answer with `[n]` citations above the source
+  list. `--no-llm` keeps the old raw-chunk output. If the LLM call fails it falls back to raw chunks.
+- **rag_index.py** `embed()` uses a `ThreadPoolExecutor` (default 4 workers, `--workers N`,
+  `--workers 1` = serial). Output order is preserved.
+- **docker-compose.yml**: ChromaDB volume moved from `/chroma/chroma` to `/data`. Chroma 1.x
+  persists to `/data`, so the old mount was why the index disappeared after every restart.
+  Apply with `docker compose up -d chromadb` and run `python rag_index.py --reset` once
+  (the old cache points at chunks that no longer exist).
+- **tests/test_rag.py**: offline unit tests (Ollama/ChromaDB mocked):
+  `python -m unittest tests.test_rag -v`.

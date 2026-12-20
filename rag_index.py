@@ -4,6 +4,7 @@ Indexes the "DIE TRYING" Obsidian vault into ChromaDB using Ollama embeddings.
 Usage:
     python rag_index.py           # incremental: only indexes new/changed files
     python rag_index.py --reset   # wipe the collection and re-index from scratch
+    python rag_index.py --workers 8   # more concurrent embedding requests
 """
 
 import argparse
@@ -11,6 +12,7 @@ import json
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import chromadb
@@ -25,6 +27,7 @@ COLLECTION  = "obsidian_vault"
 CHUNK_TOKENS   = 500
 OVERLAP_TOKENS = 50
 CACHE_FILE = Path(__file__).parent / ".rag_index_cache.json"
+EMBED_WORKERS  = 4   # concurrent Ollama embedding requests (override with --workers)
 # ──────────────────────────────────────────────────────────────────────────────
 
 
@@ -67,18 +70,22 @@ def chunk_text(text: str, chunk_size: int = CHUNK_TOKENS, overlap: int = OVERLAP
     return chunks
 
 
-def embed(texts: list[str]) -> list[list[float]]:
-    """Call Ollama embeddings endpoint; returns one vector per text."""
-    vectors = []
-    for text in texts:
-        resp = requests.post(
-            f"{OLLAMA_URL}/api/embeddings",
-            json={"model": EMBED_MODEL, "prompt": text},
-            timeout=60,
-        )
-        resp.raise_for_status()
-        vectors.append(resp.json()["embedding"])
-    return vectors
+def _embed_one(text: str) -> list[float]:
+    resp = requests.post(
+        f"{OLLAMA_URL}/api/embeddings",
+        json={"model": EMBED_MODEL, "prompt": text},
+        timeout=60,
+    )
+    resp.raise_for_status()
+    return resp.json()["embedding"]
+
+
+def embed(texts: list[str], workers: int = EMBED_WORKERS) -> list[list[float]]:
+    """Call Ollama embeddings endpoint concurrently; returns one vector per text, in order."""
+    if workers <= 1 or len(texts) <= 1:
+        return [_embed_one(t) for t in texts]
+    with ThreadPoolExecutor(max_workers=min(workers, len(texts))) as pool:
+        return list(pool.map(_embed_one, texts))
 
 
 def sanitize_id(raw: str) -> str:
@@ -86,7 +93,7 @@ def sanitize_id(raw: str) -> str:
     return re.sub(r"[^\x20-\x7E]", "_", raw)
 
 
-def main(reset: bool = False) -> None:
+def main(reset: bool = False, workers: int = EMBED_WORKERS) -> None:
     # ── Preflight checks ──────────────────────────────────────────────────────
     if not VAULT_PATH.exists():
         sys.exit(f"Vault not found: {VAULT_PATH}")
@@ -123,6 +130,12 @@ def main(reset: bool = False) -> None:
         name=COLLECTION,
         metadata={"hnsw:space": "cosine"},
     )
+
+    # If ChromaDB lost its data (e.g. container recreated without a persistent
+    # volume) the cache would claim every file is already indexed. Detect that.
+    if cache and collection.count() == 0:
+        print("Collection is empty but cache is not — ChromaDB was wiped; doing a full re-index.")
+        cache = {}
 
     # ── Index files ───────────────────────────────────────────────────────────
     files = find_markdown_files(VAULT_PATH)
@@ -173,7 +186,7 @@ def main(reset: bool = False) -> None:
 
         t0 = time.time()
         try:
-            vectors = embed(chunks)
+            vectors = embed(chunks, workers)
         except Exception as exc:
             print(f"embedding error: {exc}")
             skipped_files += 1
@@ -229,5 +242,7 @@ def main(reset: bool = False) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Index Obsidian vault into ChromaDB.")
     parser.add_argument("--reset", action="store_true", help="Delete and recreate the collection before indexing.")
+    parser.add_argument("--workers", type=int, default=EMBED_WORKERS,
+                        help=f"Concurrent embedding requests (default: {EMBED_WORKERS}; 1 = serial).")
     args = parser.parse_args()
-    main(reset=args.reset)
+    main(reset=args.reset, workers=args.workers)

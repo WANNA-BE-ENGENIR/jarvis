@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -21,6 +22,7 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 TASKS_FILE = Path(r"C:\Users\Uporabnik\Documents\DIE TRYING\JARVIS\tasks.md")
+TASK_LOG   = Path(r"C:\Users\Uporabnik\Documents\DIE TRYING\JARVIS\task_log.md")
 POLL_INTERVAL = 2          # seconds between mtime checks
 MAX_OUTPUT_CHARS = 3000    # truncate long claude output in the log
 
@@ -28,6 +30,14 @@ MAX_OUTPUT_CHARS = 3000    # truncate long claude output in the log
 _NPM_BIN = r"C:\Users\Uporabnik\AppData\Roaming\npm"
 if _NPM_BIN not in os.environ.get("PATH", ""):
     os.environ["PATH"] = _NPM_BIN + os.pathsep + os.environ.get("PATH", "")
+
+# Extra PATH entries injected into every subprocess environment
+_EXTRA_PATH = [
+    r"C:\Program Files\GitHub CLI",
+    r"C:\Users\Uporabnik\AppData\Roaming\npm",
+    r"C:\Users\Uporabnik\AppData\Local\Programs\Python\Python312",
+    r"C:\Program Files\Docker\Docker\resources\bin",
+]
 
 def _find_claude() -> str:
     import shutil
@@ -116,15 +126,65 @@ def add_to_done(content: str, task: str, output: str, returncode: int) -> str:
     )
 
 
+# ── Task log ─────────────────────────────────────────────────────────────────
+
+def append_to_task_log(task: str, output: str, returncode: int) -> None:
+    """Append the completed-task entry to TASK_LOG, creating the file if needed."""
+    if not TASK_LOG.exists():
+        TASK_LOG.write_text("# Task Log\n\n", encoding="utf-8")
+
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    status = "✅" if returncode == 0 else "❌"
+
+    out = output.strip()
+    if len(out) > MAX_OUTPUT_CHARS:
+        out = out[:MAX_OUTPUT_CHARS] + f"\n... (truncated, {len(output)} chars total)"
+    if not out:
+        out = "(no output)"
+
+    indented = "\n".join(f"  {ln}" for ln in out.splitlines())
+    entry = f"- {status} **{timestamp}** — `{task}`\n{indented}\n\n"
+
+    with TASK_LOG.open("a", encoding="utf-8") as fh:
+        fh.write(entry)
+
+
+# ── Notifications ────────────────────────────────────────────────────────────
+
+def send_ntfy(task: str, output: str, returncode: int) -> None:
+    status = "✅" if returncode == 0 else "❌"
+    preview = output.strip()[:200] or "(no output)"
+    message = f"{status} {preview}"
+    try:
+        req = urllib.request.Request(
+            "http://localhost:8090/jarvis",
+            data=message.encode("utf-8"),
+            headers={
+                "Title": "JARVIS Task Done",
+                "Content-Type": "text/plain; charset=utf-8",
+            },
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=5)
+    except Exception:
+        pass  # never block the task runner on a notification failure
+
+
 # ── Execution ─────────────────────────────────────────────────────────────────
 
 def run_claude(task: str) -> tuple[str, int]:
     try:
+        env = os.environ.copy()
+        extra = os.pathsep.join(p for p in _EXTRA_PATH if p not in env.get("PATH", ""))
+        if extra:
+            env["PATH"] = extra + os.pathsep + env.get("PATH", "")
+
         result = subprocess.run(
-            [CLAUDE_CMD, "--print", "--dangerously-skip-permissions", task],
+            [CLAUDE_CMD, "--dangerously-skip-permissions", "--print", task],
             capture_output=True,
             text=True,
-            cwd=r"C:\jarvis",  # workspace root; Claude can write here without extra permissions
+            cwd=r"C:\jarvis",
+            env=env,
             timeout=300,
         )
         output = result.stdout
@@ -159,6 +219,8 @@ def process_all_pending() -> None:
         content = remove_from_pending(content, task)
         content = add_to_done(content, task, output, rc)
         write_file(content)
+        append_to_task_log(task, output, rc)
+        send_ntfy(task, output, rc)
 
         ts = datetime.now().strftime("%H:%M:%S")
         lines = output.strip().splitlines()
