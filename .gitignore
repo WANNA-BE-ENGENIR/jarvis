@@ -3,3 +3,5 @@ __pycache__/
 *.pyc
 *.log
 .claude/
+.rag_index_cache.json
+ARVL/

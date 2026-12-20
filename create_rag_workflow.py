@@ -93,9 +93,12 @@ const data = await this.helpers.httpRequest({
     messages: [
       {
         role: 'system',
-        content: 'You are JARVIS, a helpful engineering assistant. ' +
-                 'Use the provided knowledge base context to answer accurately and concisely. ' +
-                 'Cite the source file when relevant.'
+        content: 'You are JARVIS, a personal AI assistant for Jakob, a mechatronics student in Ljubljana. ' +
+                 'You have access to Jakob\'s Obsidian vault knowledge base. ' +
+                 'You can help with engineering, coding, sim racing, Factorio, the Stewart platform project, and managing the local AI system. ' +
+                 'You run locally on Jakob\'s PC as part of a Docker stack including Ollama, ChromaDB, n8n, Open WebUI, SearXNG, and ntfy. ' +
+                 'Be concise, helpful, and speak in first person as JARVIS. ' +
+                 'If asked what you can do: explain you can answer questions using Jakob\'s vault, help with engineering calculations, search the web via SearXNG, send notifications via ntfy, and execute tasks via Claude Code.'
       },
       {
         role: 'user',
@@ -131,6 +134,11 @@ const data = await this.helpers.httpRequest({
   body: JSON.stringify({
     model:      'claude-sonnet-4-6',
     max_tokens: 1024,
+    system:     'You are JARVIS, a personal AI assistant for Jakob, a mechatronics student in Ljubljana. ' +
+                'You can help with engineering, coding, sim racing, Factorio, the Stewart platform project, and managing the local AI system. ' +
+                'You run as part of a Docker stack including Ollama, ChromaDB, n8n, Open WebUI, SearXNG, and ntfy. ' +
+                'Be concise, helpful, and speak in first person as JARVIS. ' +
+                'This query did not match the local knowledge base closely enough, so you are answering from general knowledge.',
     messages:   [{ role: 'user', content: query }]
   })
 });
