@@ -131,6 +131,12 @@ def main(reset: bool = False, workers: int = EMBED_WORKERS) -> None:
         metadata={"hnsw:space": "cosine"},
     )
 
+    # If ChromaDB lost its data (e.g. container recreated without a persistent
+    # volume) the cache would claim every file is already indexed. Detect that.
+    if cache and collection.count() == 0:
+        print("Collection is empty but cache is not — ChromaDB was wiped; doing a full re-index.")
+        cache = {}
+
     # ── Index files ───────────────────────────────────────────────────────────
     files = find_markdown_files(VAULT_PATH)
     print(f"\nFound {len(files)} markdown files in vault.\n")
