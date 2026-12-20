@@ -54,7 +54,9 @@ services:
     ports:
       - "8000:8000"
     volumes:
-      - chromadb_data:/chroma/chroma
+      # Chroma >= 1.0 (Rust server, :latest) persists to /data. The old path
+      # /chroma/chroma was ignored, so the index vanished on every restart.
+      - chromadb_data:/data
 
   # ─── ORCHESTRATION ──────────────────────────────────────
   n8n:
